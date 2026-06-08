@@ -1,0 +1,138 @@
+// Ini adalah file prisma/schema.prisma
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ==========================================
+// 1. ENUMS (Pilihan Statis Terbatas)
+// ==========================================
+
+enum Role {
+  PM
+  INTERNAL
+  CLIENT
+}
+
+enum Department {
+  UIUX
+  FRONTEND
+  BACKEND
+  NONE // Digunakan untuk PM dan Klien yang tidak punya departemen spesifik
+}
+
+enum TaskStatus {
+  TODO
+  IN_PROGRESS
+  REVIEW
+  DONE
+  BLOCKED
+}
+
+// ==========================================
+// 2. TABEL UTAMA
+// ==========================================
+
+model User {
+  id         String     @id @default(uuid())
+  email      String     @unique
+  password   String     // Ingat, nanti password ini harus di-hash (misal pakai bcrypt)
+  name       String
+  role       Role
+  department Department @default(NONE)
+  
+  // Relasi
+  tasksAssigned Task[]     @relation("AssignedTasks")
+  logsCreated   AuditLog[]
+  clientProjects Project[]   @relation("ClientProjects") // Proyek milik Klien ini
+  
+  createdAt  DateTime   @default(now())
+  updatedAt  DateTime   @updatedAt
+}
+
+model Project {
+  id          String   @id @default(uuid())
+  name        String
+  description String?
+  
+  // Multi-Tenant Isolation untuk Klien
+  clientId    String?
+  client      User?    @relation("ClientProjects", fields: [clientId], references: [id])
+  
+  // Relasi
+  tasks       Task[]
+  
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+}
+
+model Task {
+  id              String     @id @default(uuid())
+  title           String
+  description     String?
+  status          TaskStatus @default(TODO)
+  isClientVisible Boolean    @default(false)
+  
+  // ==========================================
+  // FITUR WAJIB: Optimistic Locking & Soft Delete
+  // ==========================================
+  version         Int        @default(1)     // Untuk mencegah Race Condition
+  isDeleted       Boolean    @default(false) // Data tidak pernah benar-benar dihapus
+  
+  // Relasi ke Proyek dan Orang yang mengerjakan
+  projectId       String
+  project         Project    @relation(fields: [projectId], references: [id])
+  assigneeId      String?
+  assignee        User?      @relation("AssignedTasks", fields: [assigneeId], references: [id])
+
+  // ==========================================
+  // FITUR WAJIB: Task Dependencies
+  // ==========================================
+  // Tugas ini memblokir tugas apa saja?
+  dependentTasks  TaskDependency[] @relation("RequiredByTask")
+  // Tugas ini diblokir oleh tugas apa saja?
+  dependencies    TaskDependency[] @relation("TaskRequires")
+
+  // Relasi ke Log Audit
+  auditLogs       AuditLog[]
+
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+}
+
+// ==========================================
+// 3. TABEL RELASI & LOGGING
+// ==========================================
+
+// Tabel untuk mengatur "Tugas A harus selesai sebelum Tugas B bisa dikerjakan"
+model TaskDependency {
+  id               String @id @default(uuid())
+  
+  taskId           String // Tugas yang menunggu (Contoh: Tugas Frontend)
+  task             Task   @relation("RequiredByTask", fields: [taskId], references: [id])
+  
+  dependsOnTaskId  String // Tugas yang menjadi syarat (Contoh: Tugas UI/UX)
+  dependsOnTask    Task   @relation("TaskRequires", fields: [dependsOnTaskId], references: [id])
+  
+  @@unique([taskId, dependsOnTaskId]) // Mencegah dependensi ganda yang sama
+}
+
+// Tabel untuk merekam setiap perubahan (Immutable Audit Trail)
+model AuditLog {
+  id            String   @id @default(uuid())
+  timestamp     DateTime @default(now())
+  
+  columnChanged String   // Contoh: "status", "description", "assigneeId"
+  oldValue      String?  // Dibuat opsional/nullable karena jika data baru dibuat, nilai lamanya kosong
+  newValue      String?
+  
+  taskId        String
+  task          Task     @relation(fields: [taskId], references: [id])
+  
+  userId        String
+  user          User     @relation(fields: [userId], references: [id])
+}
